@@ -12,7 +12,10 @@ const Sesion = {
     if (token) localStorage.setItem('token', token);
     localStorage.setItem('usuario', JSON.stringify(usuario));
   },
-  borrar() { localStorage.removeItem('token'); localStorage.removeItem('usuario'); }
+  borrar() {
+    ['token', 'usuario', 'nombres'].forEach(k => localStorage.removeItem(k));
+    try { sessionStorage.clear(); } catch (e) { /* nada */ }
+  }
 };
 
 async function api(accion, datos = {}, opciones = {}) {
@@ -25,7 +28,7 @@ async function api(accion, datos = {}, opciones = {}) {
     const respuesta = await fetch(CONFIG.API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ accion, datos, token: Sesion.token })
+      body: JSON.stringify(accion === '__lote__' ? { lote: datos, token: Sesion.token } : { accion, datos, token: Sesion.token })
     });
     const json = await respuesta.json();
     if (!json.ok) {
@@ -43,4 +46,10 @@ async function api(accion, datos = {}, opciones = {}) {
   } finally {
     if (!opciones.silencioso) cargando(false);
   }
+}
+
+// Varias peticiones en UNA sola llamada (mucho más rápido que hacerlas una a una).
+// Devuelve una lista con { ok, datos } o { ok:false, error } para cada una.
+async function apiLote(lista, opciones = {}) {
+  return api('__lote__', lista, opciones);
 }
