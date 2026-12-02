@@ -270,18 +270,27 @@ const VISTAS = {
   solicitudes: vistaSolicitudes, recepcion: vistaRecepcion, usuarios: vistaUsuarios
 };
 
+let navegacionActual = 0; // cuenta las veces que se cambia de pantalla
+
 async function enrutar() {
   const vista = $('#vista');
   if (!Sesion.token || !vista) return;
   const [ruta, parametro] = (location.hash.slice(1) || 'inicio').split('/');
   const seccion = ruta === 'vehiculo' ? 'vehiculos' : ruta;
   document.querySelectorAll('.menu a').forEach(a => a.classList.toggle('activo', a.dataset.ruta === seccion));
-  vista.innerHTML = '<p class="vacio">Cargando…</p>';
+  // Cada pantalla se dibuja en su propio contenedor. Si el usuario cambia de pantalla
+  // antes de que termine de cargar, la pantalla vieja escribe en un contenedor que
+  // ya no está en la página y no molesta (antes daba "Cannot read properties of null").
+  const mia = ++navegacionActual;
+  const contenedor = document.createElement('div');
+  contenedor.innerHTML = '<p class="vacio">Cargando…</p>';
+  vista.replaceChildren(contenedor);
   try {
-    await (VISTAS[ruta] || vistaInicio)(vista, parametro);
+    await (VISTAS[ruta] || vistaInicio)(contenedor, parametro);
   } catch (err) {
-    vista.innerHTML = `<div class="tarjeta error">⚠️ ${esc(err.message)}</div>`;
+    if (mia === navegacionActual) contenedor.innerHTML = `<div class="tarjeta error">⚠️ ${esc(err.message)}</div>`;
   }
+  if (mia !== navegacionActual) return; // ya se está mostrando otra pantalla
   window.scrollTo(0, 0);
   actualizarCampana();
 }
@@ -595,7 +604,7 @@ async function vistaAlmacen(v, pestana) {
       <a href="#almacen/movimientos" class="${enMovimientos ? 'activo' : ''}">Consumos y movimientos</a>
     </div>
     <div id="contenido-almacen"></div>`;
-  const c = $('#contenido-almacen');
+  const c = $('#contenido-almacen', v);
   return enMovimientos ? pintarMovimientos(c, mesActual()) : pintarStock(c);
 }
 
@@ -611,17 +620,17 @@ async function pintarStock(c) {
     </div>
     <div id="tabla-art"></div>`;
   const pintar = () => {
-    const q = $('#buscar-art').value.toLowerCase();
-    const cat = $('#cat-art').value;
-    const bajo = $('#bajo-art').checked;
-    const inactivos = $('#inact-art')?.checked;
+    const q = $('#buscar-art', c).value.toLowerCase();
+    const cat = $('#cat-art', c).value;
+    const bajo = $('#bajo-art', c).checked;
+    const inactivos = $('#inact-art', c)?.checked;
     const lista = articulos.filter(a =>
       (inactivos || a.activo !== 'NO') &&
       (!cat || a.categoria === cat) &&
       (!bajo || (num(a.stockMinimo) > 0 && num(a.stock) <= num(a.stockMinimo))) &&
       (!q || [a.descripcion, a.codigo, a.ubicacion].join(' ').toLowerCase().includes(q))
     ).sort((a, b) => a.descripcion.localeCompare(b.descripcion));
-    $('#tabla-art').innerHTML = tabla(lista, [
+    $('#tabla-art', c).innerHTML = tabla(lista, [
       ['Código', a => esc(a.codigo)],
       ['Material', a => esc(a.descripcion) + (a.activo === 'NO' ? ' ' + etiqueta('Inactivo', 'gris') : '')],
       ['Categoría', a => esc(a.categoria)],
@@ -636,7 +645,7 @@ async function pintarStock(c) {
         <button class="btn sec peq" onclick="formArticulo('${a.id}')">Editar</button>` : ''}</div>`]
     ], articulos.length ? 'Ningún artículo coincide con el filtro.' : 'El almacén está vacío. Da de alta artículos con "+ Nuevo artículo".');
   };
-  ['buscar-art', 'cat-art', 'bajo-art', 'inact-art'].forEach(idEl => { const el = $('#' + idEl); if (el) el.oninput = pintar; });
+  ['buscar-art', 'cat-art', 'bajo-art', 'inact-art'].forEach(idEl => { const el = $('#' + idEl, c); if (el) el.oninput = pintar; });
   pintar();
 }
 
@@ -659,7 +668,7 @@ async function pintarMovimientos(c, mes) {
         ['Quién', m => esc(nombreDe(m.usuario))],
         ['Motivo', m => esc(m.motivo)]
       ], 'Sin movimientos este mes.')}</div>`;
-  $('#mes-mov').onchange = e => pintarMovimientos(c, e.target.value || mesActual());
+  $('#mes-mov', c).onchange = e => pintarMovimientos(c, e.target.value || mesActual());
 }
 
 async function dialogoConsumo(articuloId) {
@@ -734,12 +743,15 @@ async function vistaSolicitudes(v) {
       <label class="check"><input type="checkbox" id="mias-sol"> Solo las mías</label>
     </div>
     <div id="tabla-sol"></div>`;
+  // Guardamos los elementos de ESTA pantalla (buscando dentro de v, no en toda la página)
+  const mesEl = $('#mes-sol', v), abiertasEl = $('#abiertas-sol', v), miasEl = $('#mias-sol', v), tablaEl = $('#tabla-sol', v);
   const pintar = async () => {
-    const abiertas = $('#abiertas-sol').checked;
-    $('#mes-sol').disabled = abiertas;
-    let lista = await api('listarSolicitudes', abiertas ? { abiertas: true } : { mes: $('#mes-sol').value || mesActual() });
-    if ($('#mias-sol').checked) lista = lista.filter(s => s.usuario === Sesion.usuario().usuario);
-    $('#tabla-sol').innerHTML = tabla(lista, [
+    const abiertas = abiertasEl.checked;
+    const solo_mias = miasEl.checked;
+    mesEl.disabled = abiertas;
+    let lista = await api('listarSolicitudes', abiertas ? { abiertas: true } : { mes: mesEl.value || mesActual() });
+    if (solo_mias) lista = lista.filter(s => s.usuario === Sesion.usuario().usuario);
+    tablaEl.innerHTML = tabla(lista, [
       ['Fecha', s => esc(s.fecha.slice(0, 10))],
       ['Quién', s => esc(s.nombre)],
       ['Material', s => esc(s.descripcion) + (s.articuloId ? '' : ' ' + etiqueta('Nuevo', 'nuevo')) + (s.motivo ? `<br><small class="gris">${esc(s.motivo)}</small>` : '')],
@@ -749,7 +761,7 @@ async function vistaSolicitudes(v) {
       ['', s => esGestion() ? `<button class="btn sec peq" onclick="dialogoEstado(${esc(JSON.stringify(s))})">Gestionar</button>` : '']
     ], 'No hay solicitudes.');
   };
-  ['mes-sol', 'abiertas-sol', 'mias-sol'].forEach(i => { $('#' + i).onchange = () => pintar().catch(e => toast(e.message, 'error')); });
+  [mesEl, abiertasEl, miasEl].forEach(el => { el.onchange = () => pintar().catch(e => toast(e.message, 'error')); });
   await pintar();
 }
 
@@ -844,7 +856,7 @@ async function vistaRecepcion(v, mesParam) {
         ['Notas', r => esc(r.notas)]
       ], 'No ha llegado nada este mes.')}
     </div>`;
-  $('#mes-rec').onchange = e => { location.hash = 'recepcion/' + (e.target.value || mesActual()); };
+  $('#mes-rec', v).onchange = e => { location.hash = 'recepcion/' + (e.target.value || mesActual()); };
 }
 
 async function dialogoRecepcion(s) {
