@@ -132,6 +132,78 @@ function mostrarCampo(form, nombre, visible) {
   if (l) l.classList.toggle('oculto', !visible);
 }
 
+// ---------- Fotos de vehículos ----------
+// La foto se pide al script (está en una carpeta privada de Drive) y se guarda
+// en el navegador para no volver a descargarla cada vez.
+const fotosEnMemoria = {}, fotosPendientes = {};
+
+function fotoHTML(x, clase = '') {
+  return `<div class="foto-coche ${clase}"><span>🚐</span>${x.fotoId
+    ? `<img data-foto="${esc(x.fotoId)}" data-vehiculo="${esc(x.id)}" alt="Foto de ${esc(x.matricula)}">` : ''}</div>`;
+}
+
+function cargarFotos(raiz) {
+  raiz.querySelectorAll('img[data-foto]').forEach(async img => {
+    const fotoId = img.dataset.foto, vehiculoId = img.dataset.vehiculo;
+    let url = fotosEnMemoria[fotoId];
+    if (!url) {
+      try {
+        const guardada = JSON.parse(localStorage.getItem('foto:' + vehiculoId) || 'null');
+        if (guardada && guardada.id === fotoId) url = guardada.url;
+      } catch (e) { /* nada */ }
+    }
+    if (!url) {
+      try {
+        fotosPendientes[fotoId] = fotosPendientes[fotoId] || api('fotoVehiculo', { vehiculoId }, { silencioso: true });
+        url = await fotosPendientes[fotoId];
+      } catch (e) { delete fotosPendientes[fotoId]; return; }
+      if (!url) return;
+      try { localStorage.setItem('foto:' + vehiculoId, JSON.stringify({ id: fotoId, url })); } catch (e) { /* sin espacio: da igual */ }
+    }
+    fotosEnMemoria[fotoId] = url;
+    img.src = url;
+    img.classList.add('cargada');
+  });
+}
+
+// Reduce la foto en el móvil/ordenador antes de enviarla (más rápido y ocupa menos)
+function reducirImagen(archivo, ladoMaximo = 1200, calidad = 0.8) {
+  return new Promise((resolver, fallar) => {
+    const img = new Image();
+    const url = URL.createObjectURL(archivo);
+    img.onload = () => {
+      const k = Math.min(1, ladoMaximo / Math.max(img.width, img.height));
+      const lienzo = document.createElement('canvas');
+      lienzo.width = Math.round(img.width * k);
+      lienzo.height = Math.round(img.height * k);
+      lienzo.getContext('2d').drawImage(img, 0, 0, lienzo.width, lienzo.height);
+      URL.revokeObjectURL(url);
+      resolver(lienzo.toDataURL('image/jpeg', calidad));
+    };
+    img.onerror = () => fallar(new Error('No se pudo leer la imagen. Prueba con una foto JPG o PNG.'));
+    img.src = url;
+  });
+}
+
+function elegirFoto(vehiculoId) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*'; // en el móvil deja elegir entre cámara y galería
+  input.onchange = async () => {
+    const archivo = input.files[0];
+    if (!archivo) return;
+    try {
+      toast('Subiendo foto…');
+      const imagen = await reducirImagen(archivo);
+      await api('subirFotoVehiculo', { vehiculoId, imagen });
+      toast('Foto guardada ✔');
+      estado.vehiculos = null;
+      refrescar();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  input.click();
+}
+
 // ---------- 2. INICIO DE SESIÓN Y CONTRASEÑAS ----------
 function mostrarLogin() {
   cerrarModal();
@@ -271,7 +343,7 @@ async function arrancar() {
 
 function pintarMarco() {
   const u = Sesion.usuario();
-  const menu = [['inicio', '🏠', 'Inicio'], ['vehiculos', '🚐', 'Vehículos'], ['almacen', '📦', 'Almacén'],
+  const menu = [['inicio', '🏠', 'Inicio'], ['vehiculos', '🚐', u.rol === 'usuario' ? 'Mi vehículo' : 'Vehículos'], ['almacen', '📦', 'Almacén'],
     ['solicitudes', '🛒', 'Solicitudes'], ['recepcion', '📬', 'Recepción']];
   if (u.rol === 'admin') menu.push(['usuarios', '👥', 'Usuarios']);
   $('#app').innerHTML = `
@@ -309,6 +381,7 @@ async function enrutar() {
   try { copia = sessionStorage.getItem(clave); } catch (e) { /* nada */ }
   if (copia) {
     vista.innerHTML = copia;
+    cargarFotos(vista);
     vista.classList.add('actualizando');
   } else {
     vista.innerHTML = '<p class="vacio">Cargando…</p>';
@@ -328,7 +401,9 @@ async function enrutar() {
     return;
   }
   vista.replaceChildren(contenedor);
-  try { sessionStorage.setItem(clave, contenedor.innerHTML); } catch (e) { /* sin espacio: da igual */ }
+  const paraGuardar = contenedor.cloneNode(true);
+  paraGuardar.querySelectorAll('img[data-foto]').forEach(i => { i.removeAttribute('src'); i.classList.remove('cargada'); });
+  try { sessionStorage.setItem(clave, paraGuardar.innerHTML); } catch (e) { /* sin espacio: da igual */ }
 }
 window.addEventListener('hashchange', enrutar);
 const refrescar = () => enrutar();
@@ -421,16 +496,19 @@ async function vistaVehiculos(v) {
   const peor = x => x.revisiones.some(r => r.estado === 'vencida') ? 'vencida' : x.revisiones.some(r => r.estado === 'proxima') ? 'proxima' : 'ok';
   v.innerHTML = `
     <div class="titulo-seccion">
-      <h2>Vehículos</h2>
+      <h2>${esGestion() ? 'Vehículos' : (lista.length > 1 ? 'Mis vehículos' : 'Mi vehículo')}</h2>
       <div>
-        <button class="btn sec" onclick="dialogoKm()">Apuntar km</button>
+        ${lista.length ? '<button class="btn sec" onclick="dialogoKm()">Apuntar km</button>' : ''}
         ${esAdmin() ? '<button class="btn" onclick="formVehiculo()">+ Nuevo vehículo</button>' : ''}
       </div>
     </div>
-    ${lista.length ? '' : '<p class="vacio">Todavía no hay vehículos.' + (esAdmin() ? ' Pulsa "+ Nuevo vehículo".' : '') + '</p>'}
+    ${lista.length ? '' : esGestion()
+      ? '<p class="vacio">Todavía no hay vehículos.' + (esAdmin() ? ' Pulsa "+ Nuevo vehículo".' : '') + '</p>'
+      : '<div class="tarjeta ayuda">No tienes ningún vehículo asignado. Pide al administrador que te ponga como conductor de tu vehículo.</div>'}
     <div class="rejilla">
       ${lista.map(x => `
         <a class="tarjeta vehiculo ${x.estado === 'BAJA' ? 'apagado' : ''}" href="#vehiculo/${x.id}">
+          ${fotoHTML(x)}
           <div class="fila-entre"><span class="matricula">${esc(x.matricula)}</span>${etiquetaRevision(peor(x))}</div>
           <div>${esc(x.marca)} ${esc(x.modelo)}</div>
           <div class="gris">${x.conductor ? '👤 ' + esc(nombreDe(x.conductor)) : 'Sin conductor asignado'}${x.estado !== 'ACTIVO' ? ' · ' + esc(x.estado) : ''}</div>
@@ -438,6 +516,7 @@ async function vistaVehiculos(v) {
           ${x.usoContrato !== null ? barra(x.usoContrato, `Renting: ${x.usoContrato}% de ${fmt(x.kmContratados)} km`) : ''}
         </a>`).join('')}
     </div>`;
+  cargarFotos(v);
 }
 
 function barra(porcentaje, texto) {
@@ -450,13 +529,17 @@ async function vistaFichaVehiculo(v, id) {
   const x = lista.find(y => y.id === id);
   if (!x) throw new Error('Vehículo no encontrado.');
   v.innerHTML = `
-    <p><a href="#vehiculos">← Vehículos</a></p>
+    <p><a href="#vehiculos">← ${esGestion() ? 'Vehículos' : 'Volver'}</a></p>
     <div class="titulo-seccion">
       <h2><span class="matricula">${esc(x.matricula)}</span> ${esc(x.marca)} ${esc(x.modelo)}</h2>
       <div>
         <button class="btn" onclick="dialogoKm('${x.id}')">Apuntar km</button>
         ${esAdmin() ? `<button class="btn sec" onclick="formVehiculo('${x.id}')">Editar</button>` : ''}
       </div>
+    </div>
+    <div class="tarjeta foto-ficha">
+      ${fotoHTML(x, 'grande')}
+      ${esAdmin() ? `<button class="btn sec peq boton-foto" onclick="elegirFoto('${x.id}')">📷 ${x.fotoId ? 'Cambiar foto' : 'Añadir foto'}</button>` : ''}
     </div>
     <div class="rejilla">
       <div class="tarjeta"><h3>Datos</h3>
@@ -510,11 +593,12 @@ async function vistaFichaVehiculo(v, id) {
       <div class="tarjeta"><h3>🗂️ Revisiones hechas</h3>
         ${tabla(hist.revisiones, [['Fecha', h => esc(h.fecha.slice(0, 10))], ['Revisión', h => esc(h.tipo)], ['Km', h => fmt(h.km)], ['Notas', h => esc(h.notas)]], 'Sin registros.')}</div>
     </div>`;
+  cargarFotos(v);
 }
 
 async function dialogoKm(vehiculoId) {
   const lista = (await cargarVehiculos()).filter(x => x.estado !== 'BAJA');
-  if (!lista.length) return toast('No hay vehículos dados de alta.', 'error');
+  if (!lista.length) return toast(esGestion() ? 'No hay vehículos dados de alta.' : 'No tienes ningún vehículo asignado.', 'error');
   const yo = Sesion.usuario().usuario;
   lista.sort((a, b) => (b.conductor === yo) - (a.conductor === yo));
   const f = formulario('Apuntar km', [
