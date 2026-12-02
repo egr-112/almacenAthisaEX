@@ -237,15 +237,36 @@ function menuUsuario() {
 // ---------- 3. MARCO DE LA PÁGINA Y NAVEGACIÓN ----------
 async function arrancar() {
   if (!Sesion.token) return mostrarLogin();
-  let u;
-  try { u = await api('yo'); Sesion.guardar(null, u); }
-  catch (err) { if (Sesion.token) toast(err.message, 'error'); return mostrarLogin(); }
-  if (u.debeCambiarClave) return pantallaCambioObligatorio();
+  const guardado = Sesion.usuario();
+  try { estado.nombres = JSON.parse(localStorage.getItem('nombres') || '{}'); } catch (e) { estado.nombres = {}; }
+
+  // Arranque rápido: si ya conocemos al usuario, pintamos la web YA
+  // y las comprobaciones (sesión, nombres, avisos) se hacen a la vez en segundo plano.
+  const rapido = guardado && !guardado.debeCambiarClave;
+  if (rapido) { pintarMarco(); enrutar(); }
+
+  let r;
   try {
-    (await api('listarNombresUsuarios', {}, { silencioso: true })).forEach(x => { estado.nombres[x.usuario] = x.nombre; });
-  } catch (e) { /* no es grave */ }
-  pintarMarco();
-  enrutar();
+    r = await apiLote([{ accion: 'yo' }, { accion: 'listarNombresUsuarios' }, { accion: 'listarAvisos' }], { silencioso: rapido });
+  } catch (err) {
+    if (!rapido) { toast(err.message, 'error'); mostrarLogin(); }
+    return;
+  }
+  const [yo, nombres, avisos] = r;
+  if (!yo.ok) {
+    Sesion.borrar(); mostrarLogin();
+    if (yo.error === 'SESION_CADUCADA') toast('Tu sesión ha caducado. Vuelve a entrar.', 'error');
+    return;
+  }
+  Sesion.guardar(null, yo.datos);
+  if (yo.datos.debeCambiarClave) return pantallaCambioObligatorio();
+  if (nombres.ok) {
+    estado.nombres = {};
+    nombres.datos.forEach(x => { estado.nombres[x.usuario] = x.nombre; });
+    localStorage.setItem('nombres', JSON.stringify(estado.nombres));
+  }
+  if (!rapido || (guardado.rol !== yo.datos.rol)) { pintarMarco(); enrutar(); }
+  if (avisos.ok) pintarCampana(avisos.datos.noLeidos);
 }
 
 function pintarMarco() {
@@ -282,17 +303,32 @@ async function enrutar() {
   // antes de que termine de cargar, la pantalla vieja escribe en un contenedor que
   // ya no está en la página y no molesta (antes daba "Cannot read properties of null").
   const mia = ++navegacionActual;
+  const clave = 'pantalla:' + (location.hash || '#inicio');
+  // Mientras llegan los datos nuevos, enseñamos lo último que se vio en esta pantalla (si lo hay)
+  let copia = null;
+  try { copia = sessionStorage.getItem(clave); } catch (e) { /* nada */ }
+  if (copia) {
+    vista.innerHTML = copia;
+    vista.classList.add('actualizando');
+  } else {
+    vista.innerHTML = '<p class="vacio">Cargando…</p>';
+  }
+  window.scrollTo(0, 0);
+  // La pantalla nueva se dibuja aparte y se coloca cuando está lista.
+  // Si el usuario cambia de pantalla antes, la vieja se descarta y no molesta.
   const contenedor = document.createElement('div');
-  contenedor.innerHTML = '<p class="vacio">Cargando…</p>';
-  vista.replaceChildren(contenedor);
+  let error = null;
   try {
     await (VISTAS[ruta] || vistaInicio)(contenedor, parametro);
-  } catch (err) {
-    if (mia === navegacionActual) contenedor.innerHTML = `<div class="tarjeta error">⚠️ ${esc(err.message)}</div>`;
-  }
+  } catch (err) { error = err; }
   if (mia !== navegacionActual) return; // ya se está mostrando otra pantalla
-  window.scrollTo(0, 0);
-  actualizarCampana();
+  vista.classList.remove('actualizando');
+  if (error) {
+    vista.innerHTML = `<div class="tarjeta error">⚠️ ${esc(error.message)}</div>`;
+    return;
+  }
+  vista.replaceChildren(contenedor);
+  try { sessionStorage.setItem(clave, contenedor.innerHTML); } catch (e) { /* sin espacio: da igual */ }
 }
 window.addEventListener('hashchange', enrutar);
 const refrescar = () => enrutar();
@@ -301,11 +337,14 @@ const refrescar = () => enrutar();
 async function actualizarCampana() {
   try {
     const r = await api('listarAvisos', {}, { silencioso: true });
-    const g = $('#n-avisos');
-    if (!g) return;
-    g.textContent = r.noLeidos > 9 ? '9+' : r.noLeidos;
-    g.classList.toggle('oculto', !r.noLeidos);
+    pintarCampana(r.noLeidos);
   } catch (e) { /* silencioso */ }
+}
+function pintarCampana(noLeidos) {
+  const g = $('#n-avisos');
+  if (!g) return;
+  g.textContent = noLeidos > 9 ? '9+' : noLeidos;
+  g.classList.toggle('oculto', !noLeidos);
 }
 setInterval(() => { if (Sesion.token && $('#n-avisos')) actualizarCampana(); }, 120000);
 
@@ -953,6 +992,7 @@ function formUsuario(u) {
   ], async d => {
     const r = await api('guardarUsuario', d);
     estado.nombres[r.usuario] = d.nombre;
+    localStorage.setItem('nombres', JSON.stringify(estado.nombres));
     refrescar();
     if (r.claveTemporal) setTimeout(() => mostrarClaveTemporal(r.usuario, r.claveTemporal, d.email), 50);
     else toast('Usuario guardado ✔');
